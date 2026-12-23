@@ -40,6 +40,7 @@
 (defvar bookmark-make-record-function)
 
 (eval-when-compile (require 'elp))
+(declare-function vc-git-root "vc-git" (file))
 (declare-function elp-reset-all "elp" ())
 (declare-function elp-instrument-package "elp" (prefix))
 (declare-function elp-results "elp" ())
@@ -1094,6 +1095,9 @@ Run hooks `magit-pre-refresh-hook' and `magit-post-refresh-hook'."
 
 (defvar-local magit--refresh-start-time nil)
 
+(defvar-local magit--status-stale nil
+  "Whether a file was saved since this status buffer was last refreshed.")
+
 (cl-defun magit-refresh-buffer ( &optional created
                                  &key initial-section select-section)
   "Refresh the current Magit buffer.
@@ -1130,6 +1134,7 @@ The arguments are for internal use."
                  (fn (hi-lock-revert-buffer-rehighlight)))
         (funcall fn))
       (set-buffer-modified-p nil)
+      (setq magit--status-stale nil)
       (push (current-buffer) magit-section--refreshed-buffers)
       (when magit-refresh-verbose
         (message "%s buffer `%s'...done (%.3fs)" action (buffer-name)
@@ -1248,17 +1253,6 @@ The arguments are for internal use."
   (setq magit--disable-save-buffers nil))
 (add-hook 'pre-command-hook #'magit-pre-command-hook)
 
-(defvar magit-after-save-refresh-buffers nil)
-
-(defun magit-after-save-refresh-buffers ()
-  (unless magit-inhibit-refresh
-    (dolist (buffer magit-after-save-refresh-buffers)
-      (when (buffer-live-p buffer)
-        (with-current-buffer buffer
-          (magit-refresh-buffer))))
-    (setq magit-after-save-refresh-buffers nil)
-    (remove-hook 'post-command-hook #'magit-after-save-refresh-buffers)))
-
 (defun magit-after-save-refresh-status ()
   "Refresh the status buffer of the current repository.
 
@@ -1268,15 +1262,55 @@ If the status buffer does not exist or the file being visited in
 the current buffer isn't inside the working tree of a repository,
 then do nothing.
 
+The refresh happens once Emacs is idle or, if the status buffer isn't
+visible, once it is displayed again.
+
 Note that refreshing a Magit buffer is done by re-creating its
 contents from scratch, which can be slow in large repositories.
 If you are not satisfied with Magit's performance, then you
 should obviously not add this function to that hook."
-  (when-let ((_(not magit-inhibit-refresh))
-             (_(magit-inside-worktree-p t))
-             (buf (ignore-errors (magit-get-mode-buffer 'magit-status-mode))))
-    (cl-pushnew buf magit-after-save-refresh-buffers)
-    (add-hook 'post-command-hook #'magit-after-save-refresh-buffers)))
+  (require 'vc-git) ; `vc-git-root'.
+  ;; Running Git to find the status buffer would delay every save.
+  (when-let* ((_(not magit-inhibit-refresh))
+              (_ buffer-file-name)
+              (file (file-truename buffer-file-name))
+              (topdir (if-let ((dir (vc-git-root file)))
+                          (file-truename dir)
+                        'unknown)) ; `GIT_DIR' may be somewhere else.
+              (_(not (and (stringp topdir)
+                          (string-prefix-p (concat topdir ".git/") file)))))
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (when (and (derived-mode-p 'magit-status-mode)
+                   (equal (file-remote-p default-directory)
+                          (file-remote-p file))
+                   (let ((dir (file-truename default-directory)))
+                     (if (stringp topdir)
+                         (equal dir topdir)
+                       (string-prefix-p dir file))))
+          (setq magit--status-stale t)
+          (add-hook 'window-buffer-change-functions
+                    #'magit--schedule-status-refresh nil t)
+          (magit--schedule-status-refresh))))))
+
+(defun magit--schedule-status-refresh (&rest _)
+  "Refresh the current status buffer once Emacs is idle, if it is stale."
+  (when magit--status-stale
+    (run-with-idle-timer 0.3 nil #'magit--refresh-stale-status
+                         (current-buffer))))
+
+(defun magit--refresh-stale-status (buffer)
+  "Refresh the status BUFFER if it is stale and visible.
+Wait until no minibuffer is active, because nothing is cached then,
+and until the region is inactive, because a refresh deactivates it."
+  (when (and (buffer-live-p buffer)
+             (buffer-local-value 'magit--status-stale buffer)
+             (get-buffer-window buffer t))
+    (if (and (zerop (recursion-depth))
+             (not (buffer-local-value 'mark-active buffer)))
+        (with-current-buffer buffer
+          (magit-refresh-buffer))
+      (run-with-timer 1 nil #'magit--refresh-stale-status buffer))))
 
 (defun magit-maybe-save-repository-buffers ()
   "Maybe save file-visiting buffers belonging to the current repository.

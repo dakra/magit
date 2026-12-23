@@ -607,6 +607,43 @@ Recent commits\n[[:xdigit:]]\\{7,\\} master dummy\\'"
                "\\`Head:[[:space:]]+master dummy\n\nRecent commits\\'"
                (magit-test-visible-text))))))
 
+;;; Idle
+
+(ert-deftest magit-after-save-refresh-status ()
+  (magit-with-test-repository
+    (write-region "1\n" nil "file")
+    (magit-git "add" "file")
+    (magit-git "commit" "-m" "one")
+    (let* ((status (magit-status-setup-buffer))
+           (stale (lambda () (buffer-local-value 'magit--status-stale status)))
+           (unstaged (lambda ()
+                       (with-current-buffer status
+                         (save-excursion
+                           (goto-char (point-min))
+                           (search-forward "Unstaged changes" nil t)))))
+           (save (lambda (file)
+                   (with-current-buffer (find-file-noselect file)
+                     (insert "0\n")
+                     (add-hook 'after-save-hook
+                               #'magit-after-save-refresh-status nil t)
+                     (save-buffer)
+                     (kill-buffer)))))
+      (funcall save ".git/info/exclude")
+      (should-not (funcall stale))
+      (funcall save "file")
+      (should (funcall stale))
+      (should (seq-some (##eq (timer--function %) 'magit--refresh-stale-status)
+                        timer-idle-list))
+      (should-not (funcall unstaged))
+      (delete-other-windows)
+      (switch-to-buffer "*scratch*")
+      (magit--refresh-stale-status status)
+      (should (funcall stale))
+      (switch-to-buffer status)
+      (magit--refresh-stale-status status)
+      (should-not (funcall stale))
+      (should (funcall unstaged)))))
+
 ;;; Repository List
 
 (ert-deftest magit-repolist-column-version:no-commits ()

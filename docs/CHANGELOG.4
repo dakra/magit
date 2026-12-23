@@ -20,6 +20,9 @@
 - ~magit-worktree-delete~ now kills the Magit buffers that belong to the
   deleted worktree.
 
+- ~magit-after-save-refresh-status~ no longer delays saving.  The status
+  buffer is refreshed once Emacs is idle or once it is displayed again.
+
 Bugfixes:
 
 - ~magit-merge-absorb~ merged a branch that is checked out in another

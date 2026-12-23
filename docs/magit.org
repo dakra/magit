@@ -695,7 +695,9 @@ made to the repository outside of Magit.
 
   This function is intended to be added to ~after-save-hook~.  After
   doing that the corresponding status buffer is refreshed whenever a
-  buffer is saved to a file inside a repository.
+  buffer is saved to a file inside a repository.  The refresh happens
+  once Emacs is idle or, if the status buffer isn't visible, once it is
+  displayed again.
 
   Note that refreshing a Magit buffer is done by re-creating its
   contents from scratch, which can be slow in large repositories.  If
