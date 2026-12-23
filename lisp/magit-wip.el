@@ -112,15 +112,23 @@ buffer."
      (remove-hook 'magit-common-git-post-commit-functions
                   #'magit-wip-post-commit))))
 
+(defvar-local magit-wip-buffer-backed-up nil
+  "The version of the visited file that was committed last.
+See `magit-wip--file-version'.")
+(put 'magit-wip-buffer-backed-up 'permanent-local t)
+
 (defun magit-wip-commit-buffer-file (&optional msg)
   "Commit visited file to a worktree work-in-progress ref."
   (interactive (list "save %s snapshot"))
-  (when (magit-wip--commitable-p)
-    (magit-wip-commit-worktree
-     (magit-wip-get-ref)
-     (list buffer-file-name)
-     (format (or msg "autosave %s after save")
-             (magit-file-relative-name buffer-file-name)))))
+  (let ((magit--refresh-cache (list (cons 0 0))))
+    (when-let ((ref (magit-wip--commitable-p))
+               (version (magit-wip--file-version)))
+      (magit-wip-commit-worktree
+       ref
+       (list buffer-file-name)
+       (format (or msg "autosave %s after save")
+               (magit-file-relative-name buffer-file-name)))
+      (setq magit-wip-buffer-backed-up version))))
 
 (defun magit-run-after-apply-functions (files task)
   (run-hook-with-args 'magit-after-apply-functions
@@ -132,14 +140,17 @@ buffer."
                       (ensure-list files)
                       (format " before %s" task)))
 
-(defvar-local magit-wip-buffer-backed-up nil)
-(put 'magit-wip-buffer-backed-up 'permanent-local t)
-
 (defun magit-wip-commit-initial-backup ()
-  (when (magit-wip--commitable-p)
+  (unless (and magit-wip-buffer-backed-up
+               (equal magit-wip-buffer-backed-up (magit-wip--file-version)))
     (let ((magit-save-repository-buffers nil))
-      (magit-wip-commit-buffer-file "autosave %s before save"))
-    (setq magit-wip-buffer-backed-up t)))
+      (magit-wip-commit-buffer-file "autosave %s before save"))))
+
+(defun magit-wip--file-version ()
+  "Return the name and the modification time of the visited file."
+  (cons buffer-file-name
+        (file-attribute-modification-time
+         (file-attributes buffer-file-name))))
 
 (defun magit-wip-post-commit (&rest _)
   (magit-wip-commit))
@@ -159,8 +170,11 @@ commit message."
                              (magit-read-string "Wip commit message")
                            "wip-save tracked files")))
   (when-let ((ref (magit-wip-get-ref)))
-    (magit-wip-commit-index ref files msg)
-    (magit-wip-commit-worktree ref files msg)))
+    ;; Both run "git write-tree", so they cannot share a cache.
+    (let ((magit--refresh-cache (list (cons 0 0))))
+      (magit-wip-commit-index ref files msg))
+    (let ((magit--refresh-cache (list (cons 0 0))))
+      (magit-wip-commit-worktree ref files msg))))
 
 (defun magit-wip-commit-index (ref files msg)
   (let* ((wipref (magit--wip-index-ref ref))

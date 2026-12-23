@@ -1009,6 +1009,15 @@ not belong to a linked worktree."
                    gitdir)
       (push (cons topdir gitdir) magit--separated-gitdirs))))
 
+(defun magit--toplevel-and-cdup ()
+  "Return the values of \"--show-toplevel\" and \"--show-cdup\" as a list.
+Return nil if `default-directory' is not inside a working tree."
+  (pcase-let ((`(,cdup ,topdir)
+               (split-string (magit-git-output "rev-parse" "--show-cdup"
+                                               "--show-toplevel")
+                             "\n")))
+    (and topdir (list (magit-expand-git-file-name topdir) cdup))))
+
 (defun magit-toplevel (&optional directory)
   "Return the absolute path to the toplevel of the current repository.
 
@@ -1031,8 +1040,9 @@ tree, then it is not possible to avoid returning the truename."
       (cons (or directory default-directory) 'magit-toplevel)
     (magit--with-safe-default-directory directory
       (cond-let*
-        ([topdir (magit-rev-parse-safe "--show-toplevel")]
-         [topdir (magit-expand-git-file-name topdir)]
+        ([top (magit--toplevel-and-cdup)]
+         [topdir (car top)]
+         [cdup (cadr top)]
          (cond-let*
            (;; Always honor these settings.
             [_(not find-file-visit-truename)]
@@ -1045,16 +1055,14 @@ tree, then it is not possible to avoid returning the truename."
             ;; string.  If both is the case, then we are at the toplevel
             ;; of the same working tree, but also avoided needlessly
             ;; following any symlinks.
-            [updir (file-name-as-directory
-                    (magit-rev-parse-safe "--show-cdup"))]
+            [updir (file-name-as-directory cdup)]
             [updir (if (file-name-absolute-p updir)
                        (concat (file-remote-p default-directory) updir)
                      (expand-file-name updir))]
-            [updir->topdir
-             (let ((default-directory updir))
-               (and (string-equal (magit-rev-parse-safe "--show-cdup") "")
-                    (magit-rev-parse-safe "--show-toplevel")))]
-            [_(string-equal (magit-expand-git-file-name updir->topdir) topdir)]
+            [_(or (string-equal cdup "")
+                  (equal (let ((default-directory updir))
+                           (magit--toplevel-and-cdup))
+                         (list topdir "")))]
             updir)
            ((concat (file-remote-p default-directory)
                     (file-name-as-directory topdir)))))
@@ -2285,10 +2293,12 @@ Optional ARGS are additional arguments passed to \"git branch\"."
       lines)))
 
 (defun magit-list-remotes ()
-  (magit-git-lines "remote"))
+  (magit--with-refresh-cache (list default-directory 'magit-list-remotes)
+    (magit-git-lines "remote")))
 
 (defun magit-list-tags ()
-  (magit-git-lines "tag"))
+  (magit--with-refresh-cache (list default-directory 'magit-list-tags)
+    (magit-git-lines "tag")))
 
 (defun magit-list-stashes (&optional format)
   (magit-git-lines "stash" "list" (concat "--format=" (or format "%gd"))))
@@ -2381,7 +2391,11 @@ specified using `core.worktree'."
                ;; what it is supposed to do and not what we want.
                ;; However, if the worktree has been removed, then
                ;; we want to return it anyway; instead of nil.
-               (setq path (or (magit-toplevel path) path))
+               (setq path (or (and (equal (file-name-as-directory path)
+                                          (magit-gitdir))
+                                   (magit-toplevel))
+                              (magit-toplevel path)
+                              path))
                (setq worktree (list path nil nil nil nil nil nil))
                (push worktree worktrees)))
             ((string-prefix-p "HEAD" line)
@@ -2647,7 +2661,7 @@ and this option only controls what face is used.")
                (name (match-str 1 ref))
                (name (if (and name
                               (not (string-prefix-p "refs/tags/" ref))
-                              (magit-rev-verify (concat "refs/tags/" name)))
+                              (member name (magit-list-tags)))
                          (magit-ref-abbrev ref)
                        (or name ref)))
                (name (magit--propertize-face name face)))
