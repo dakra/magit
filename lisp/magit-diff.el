@@ -243,6 +243,17 @@ the new `futur' package, which itself still under heavy development."
                  (const :tag "Fontify each hunk when moving to it" t)))
 (put 'magit-diff-fontify-hunk 'permanent-local t) ;< 31.1
 
+(defcustom magit-diff-highlight-hunks-when-idle nil
+  "Whether to fontify and refine hunks only once Emacs is idle.
+
+If non-nil, then a diff is first displayed without the highlighting
+that is requested by setting `magit-diff-fontify-hunk' and/or
+`magit-diff-refine-hunk' to `all'.  That is added a moment later,
+beginning with the visible hunks."
+  :package-version '(magit . "4.7.3")
+  :group 'magit-diff
+  :type 'boolean)
+
 (defcustom magit-diff-refine-ignore-whitespace smerge-refine-ignore-whitespace
   "Whether to ignore whitespace changes in word-granularity differences."
   :package-version '(magit . "3.0.0")
@@ -3797,12 +3808,94 @@ actually a `diff' but a `diffstat' section."
           (magit--add-face-text-property
            bol (+ bol (if merging 2 1)) sign-face)))
       (forward-line)))
-  (unless (magit--meta-hunk-p section)
-    (when (eq magit-diff-fontify-hunk 'all)
-      (magit-diff--update-hunk-syntax section))
-    (when (eq magit-diff-refine-hunk 'all)
-      (magit-diff-update-hunk-refinement section)))
+  (cond ((not (magit-diff--highlight-pending-p section)))
+        (magit-diff-highlight-hunks-when-idle
+         (magit-diff--schedule-highlight 0.02))
+        ((magit-diff--highlight-hunk section)))
   (oset section painted (if highlight 'highlight 'plain)))
+
+(defun magit-diff--highlight-hunk (hunk)
+  (when (eq magit-diff-fontify-hunk 'all)
+    (magit-diff--update-hunk-syntax hunk))
+  (when (eq magit-diff-refine-hunk 'all)
+    (magit-diff-update-hunk-refinement hunk)))
+
+(defun magit-diff--highlight-pending-p (hunk)
+  (and (not (magit--meta-hunk-p hunk))
+       (or (and (eq magit-diff-fontify-hunk 'all)
+                (not (oref hunk fontified)))
+           (and (eq magit-diff-refine-hunk 'all)
+                (not (oref hunk refined))))))
+
+;;;; Idle Highlighting
+
+(defvar-local magit-diff--highlight-timer nil)
+
+(defvar-local magit-diff--highlight-cache nil
+  "Root section and refresh cache used to highlight this buffer's hunks.")
+
+(defun magit-diff--schedule-highlight (secs)
+  "Highlight the current buffer's hunks once Emacs is idle for SECS seconds."
+  (unless magit-diff--highlight-timer
+    (setq magit-diff--highlight-timer
+          (run-with-idle-timer secs nil #'magit-diff--highlight-hunks
+                               (current-buffer)))))
+
+(defun magit-diff--highlight-hunks (buffer)
+  "Fontify and refine the hunks in BUFFER that are still missing that.
+Begin with the hunk at the start of the window.  Stop when input arrives
+or after 0.1 seconds, and continue when Emacs is idle again.  Wait until
+no minibuffer is active, because nothing is cached then."
+  (cond
+    ((not (buffer-live-p buffer)))
+    ((> (recursion-depth) 0)
+     (run-with-timer 1 nil #'magit-diff--highlight-hunks buffer))
+    ((with-current-buffer buffer
+       (setq magit-diff--highlight-timer nil)
+       (unless (eq (car magit-diff--highlight-cache) magit-root-section)
+         (setq magit-diff--highlight-cache
+               (list magit-root-section (cons 0 0))))
+       (save-restriction
+         (widen)
+         (let ((magit--refresh-cache (cdr magit-diff--highlight-cache))
+               ;; The file of a hunk cannot be determined while the region
+               ;; is active.
+               (mark-active nil)
+               (limit (time-add nil 0.1))
+               (start (window-start (get-buffer-window buffer t)))
+               (above nil)
+               (below nil))
+           (magit-map-sections
+            (lambda (section)
+              (when (and (magit-hunk-section-p section)
+                         (oref section painted)
+                         (magit-diff--highlight-pending-p section))
+                (cond ((oref section hidden)
+                       ;; Cause it to be painted again once it is shown.
+                       (oset section painted nil))
+                      ((< (oref section end) start)
+                       (push section above))
+                      ((push section below))))))
+           (let ((hunks (nconc (nreverse below) (nreverse above))))
+             (while (and hunks
+                         (not (input-pending-p))
+                         (time-less-p nil limit))
+               (with-silent-modifications
+                 (with-demoted-errors "Error highlighting hunk: %S"
+                   (magit-diff--highlight-hunk (pop hunks)))))
+             (when hunks
+               ;; An idle timer would run right away, before Emacs gets to
+               ;; read any process output.
+               (setq magit-diff--highlight-timer
+                     (run-with-timer 0.01 nil
+                                     #'magit-diff--continue-highlight
+                                     buffer))))))))))
+
+(defun magit-diff--continue-highlight (buffer)
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq magit-diff--highlight-timer nil)
+      (magit-diff--schedule-highlight 0.02))))
 
 ;;;; Whitespace
 

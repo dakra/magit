@@ -3536,6 +3536,15 @@ that they are available here too.
   delay.  The plan is to make it asynchronous, probably with the help of
   the new ~futur~ package, which itself still under heavy development.
 
+- User Option: magit-diff-highlight-hunks-when-idle ::
+
+  Whether to fontify and refine hunks only once Emacs is idle.
+
+  If non-~nil~, then a diff is first displayed without the highlighting
+  that is requested by setting ~magit-diff-fontify-hunk~ and/or
+  ~magit-diff-refine-hunk~ to ~all~.  That is added a moment later,
+  beginning with the visible hunks.
+
 - User Option: magit-diff-specify-hunk-foreground ::
 
   Whether to specify foreground colors for hunk faces.
